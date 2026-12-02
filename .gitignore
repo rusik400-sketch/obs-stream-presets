@@ -1,0 +1,19 @@
+# Local OBS setup, game library and communication with the running OBS instance
+/HANDOFF.md
+/prepare.py
+/games.json
+/request.json
+/reply-*.json
+*.tmp
+__pycache__/
+.venv/
+
+# Account configuration, if copied into the project
+*.dpapi
+.env
+.env.*
+client_secret*.json
+credentials.json
+token.json
+oauth/
+stream_presets.json
