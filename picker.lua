@@ -2,14 +2,32 @@ local obs = obslua
 local dir = script_path()
 local last_id = ""
 local loaded_at = os.time()
-local windows = dofile(dir .. "game_window.lua")
+-- LuaJIT's default file API uses the Windows ANSI code page. OBS paths are UTF-8.
+local ffi = require("ffi")
+ffi.cdef[[
+char *os_quick_read_utf8_file(const char *path);
+void bfree(void *ptr);
+]]
+local libobs = ffi.load("obs")
+local function read_utf8(path)
+    local data = libobs.os_quick_read_utf8_file(path)
+    if data == nil then return nil end
+    local text = ffi.string(data)
+    libobs.bfree(data)
+    return text
+end
+local module_path = dir .. "game_window.lua"
+local module_text = assert(read_utf8(module_path), "Cannot read game_window.lua")
+local windows = assert(loadstring(module_text, "@" .. module_path))()
 local candidate_hwnd, active_hwnd, lost_since
 
-local function in_test()
+local function in_picker()
     local profile = obs.obs_frontend_get_profile_config()
     local user = obs.obs_frontend_get_user_config()
-    return profile and user and obs.config_get_string(profile, "General", "Name") == "GamePicker-Test" and
-           obs.config_get_string(user, "Basic", "SceneCollection") == "GamePicker-Test"
+    if not user then return false end
+    local collection = obs.config_get_string(user, "Basic", "SceneCollection")
+    return collection == "Stream Presets" or (collection == "GamePicker-Test" and profile and
+           obs.config_get_string(profile, "General", "Name") == "GamePicker-Test")
 end
 
 local function read_setting(source, key)
@@ -119,7 +137,7 @@ local function sync_game(video, audio, prefs)
 end
 
 local function follow_game()
-    if not in_test() then return end
+    if not in_picker() then return end
     local video = obs.obs_get_source_by_name("Игра — картинка")
     if not video then return end
     local prefs = obs.obs_source_get_private_settings(video)
@@ -136,9 +154,9 @@ end
 
 local function reply_for(request)
     local result = obs.obs_data_create()
-    if not in_test() then
+    if not in_picker() then
         obs.obs_data_set_bool(result, "loading", os.time() - loaded_at < 20)
-        obs.obs_data_set_string(result, "error", "Выбери профиль и коллекцию GamePicker-Test в OBS.")
+        obs.obs_data_set_string(result, "error", "Выбери коллекцию Stream Presets в OBS.")
         return result
     end
     local video = obs.obs_get_source_by_name("Игра — картинка")
@@ -146,7 +164,7 @@ local function reply_for(request)
     local op = obs.obs_data_get_string(request, "op")
     if not video or not audio then
         obs.obs_data_set_bool(result, "loading", os.time() - loaded_at < 20)
-        obs.obs_data_set_string(result, "error", "В тестовой коллекции отсутствует один из игровых источников.")
+        obs.obs_data_set_string(result, "error", "В коллекции отсутствует один из игровых источников.")
     elseif op == "auto" or op == "status" then
         local prefs = obs.obs_source_get_private_settings(video)
         if op == "auto" and not obs.obs_data_get_bool(prefs, "game_picker_auto") then
@@ -212,10 +230,8 @@ local function reply_for(request)
 end
 
 local function poll()
-    local file = io.open(dir .. "request.json", "rb")
-    if not file then return end
-    local raw = file:read("*a")
-    file:close()
+    local raw = read_utf8(dir .. "request.json")
+    if not raw then return end
     local request = obs.obs_data_create_from_json(raw)
     if not request then return end
     local id = obs.obs_data_get_string(request, "id")

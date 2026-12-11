@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import tkinter as tk
 import unicodedata
@@ -10,11 +11,13 @@ import uuid
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+from obs_setup import LEGACY, existing_collection, find_obs, obs_config, obs_running
+
 HERE = Path(__file__).resolve().parent
-CATALOG = HERE / "games.json"
+DATA = Path(os.environ["LOCALAPPDATA"]) / "OBSGamePicker"
+CATALOG = (DATA if getattr(sys, "frozen", False) else HERE) / "games.json"
 REQUEST = HERE / "request.json"
-TEST = "GamePicker-Test"
-OBS = Path(os.environ["ProgramFiles"]) / "obs-studio/bin/64bit/obs64.exe"
+SETTINGS = DATA / ("installed.json" if getattr(sys, "frozen", False) else "launcher.json")
 
 
 def read(path):
@@ -81,13 +84,20 @@ def match_windows(query, windows):
     return matches or with_suffix
 
 
-def start_obs():
-    processes = subprocess.check_output(
-        ["tasklist", "/FI", "IMAGENAME eq obs64.exe", "/FO", "CSV", "/NH"],
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    if b'"obs64.exe"' not in processes.lower():
-        subprocess.Popen([str(OBS), "--profile", TEST, "--collection", TEST], cwd=OBS.parent)
+def settings():
+    try:
+        config = read(SETTINGS)
+        return config if isinstance(config, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def start_obs(executable, collection):
+    if not obs_running():
+        args = [str(executable), "--collection", collection]
+        if collection == LEGACY:
+            args.extend(["--profile", LEGACY])
+        subprocess.Popen(args, cwd=executable.parent)
 
 
 class Picker:
@@ -104,7 +114,9 @@ class Picker:
         self.deadline = 0
         self.captured_game = ""
         self.stream_editor = None
-        root.title("Выбрать игру для OBS")
+        self.wizard = None
+        self.collection = ""
+        root.title("OBS Stream Presets")
         root.minsize(530, 220)
         box = ttk.Frame(root, padding=18)
         box.pack(fill="both", expand=True)
@@ -130,7 +142,25 @@ class Picker:
         self.hide_windows()
         ttk.Separator(box).grid(row=5, column=0, columnspan=2, sticky="ew", pady=8)
         ttk.Button(box, text="Оформить эфир…", command=self.open_stream).grid(row=6, column=0, sticky="w")
+        ttk.Button(box, text="Мастер настройки…", command=self.setup).grid(row=6, column=1, sticky="e")
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def setup(self):
+        if self.wizard is not None and self.wizard.winfo_exists():
+            self.wizard.lift()
+            return
+        from setup_window import SetupWindow
+        self.cancel()
+
+        def finish(config):
+            DATA.mkdir(parents=True, exist_ok=True)
+            write(SETTINGS, config)
+            if config.get("collection"):
+                self.status.set("Готово. Нажми «Включить автозахват игр», чтобы подключиться к OBS.")
+            else:
+                self.status.set("Введи название игры и нажми «Оформить эфир…». Захват можно настроить позже.")
+
+        self.wizard = SetupWindow(self.root, HERE, settings(), finish)
 
     def refresh_names(self):
         self.entry["values"] = sorted((g["name"] for g in self.games), key=str.casefold)
@@ -199,15 +229,20 @@ class Picker:
         self.windows.set("")
         self.query = self.entry.get().strip()
         try:
-            start_obs()
-        except OSError as e:
+            executable = find_obs(settings().get("obs", ""))
+            self.collection = existing_collection(obs_config(), HERE)
+            if not executable or not self.collection:
+                self.setup()
+                return False
+            start_obs(executable, self.collection)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             self.status.set(f"Не удалось открыть OBS. {e}")
             return False
         return True
 
     def automatic(self):
         if self.connect():
-            self.status.set("Подключаю автозахват к тестовой сцене OBS…")
+            self.status.set(f"Подключаю автозахват. Если OBS открыт, выбери коллекцию «{self.collection}».")
             self.request({"op": "auto"}, self.auto_status)
 
     def auto_status(self, result):
@@ -252,8 +287,8 @@ class Picker:
                 callback(response)
         elif time.monotonic() >= self.deadline:
             self.cancel()
-            self.status.set("Нет ответа от тестовой коллекции. Если OBS уже открыт, выбери GamePicker-Test "
-                            "в меню «Профиль» и «Коллекция сцен», затем нажми «Выбрать игру».")
+            target = "профиль и коллекцию" if self.collection == LEGACY else "коллекцию сцен"
+            self.status.set(f"Нет ответа от OBS. Выбери {target} «{self.collection}» и повтори.")
         else:
             self.timer = self.root.after(200, self.wait, callback)
 
@@ -307,6 +342,7 @@ class Picker:
                 return
             if self.query and not find_game(game["name"], self.games):
                 self.games.append(game)
+                CATALOG.parent.mkdir(parents=True, exist_ok=True)
                 write(CATALOG, self.games)
                 self.refresh_names()
             self.captured_game = game["name"]
@@ -325,9 +361,14 @@ if __name__ == "__main__":
     mutex = kernel.CreateMutexW(None, False, "Local\\OBSStreamPresetsGamePicker")
     exists = ctypes.get_last_error() == 183
     app = tk.Tk()
+    icon = HERE / "presets.ico"
+    if icon.is_file():
+        app.iconbitmap(default=str(icon))
     if exists:
         app.withdraw()
         messagebox.showinfo("Выбрать игру", "Окно выбора игры уже открыто.")
     else:
-        Picker(app)
+        picker = Picker(app)
+        if not settings().get("complete"):
+            app.after(100, picker.setup)
         app.mainloop()

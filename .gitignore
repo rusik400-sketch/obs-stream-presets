@@ -12,6 +12,12 @@
 *.tmp
 __pycache__/
 .venv/
+/build/
+/dist/
+/release/
+/*.spec
+*.exe
+*.pdb
 
 # Account configuration, if copied into the project
 *.dpapi
