@@ -93,7 +93,10 @@ def start_obs():
 class Picker:
     def __init__(self, root):
         self.root = root
-        self.games = read(CATALOG)
+        try:
+            self.games = read(CATALOG)
+        except FileNotFoundError:
+            self.games = read(HERE / "games.example.json")
         self.request_id = None
         self.timer = None
         self.choices = []
